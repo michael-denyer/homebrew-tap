@@ -1,9 +1,9 @@
 class OpenPstack < Formula
   desc "Install pstack agent skills into Claude Code, Codex, Pi, and other harnesses"
   homepage "https://github.com/michael-denyer/pstack-claude"
-  url "https://github.com/michael-denyer/pstack-claude/archive/c2463a4db9f83c3f19660ad0c946f5a73ec50fbc.tar.gz"
-  version "0.9.179"
-  sha256 "7189b18ace56f02c9f2af90d5fc2c5575e5e889dd7215771a8127802c5f2ed14"
+  url "https://github.com/michael-denyer/pstack-claude/archive/dd13d7a8dd3fce3f477e57ecdd2e75775c8adbd4.tar.gz"
+  version "0.9.180"
+  sha256 "b26a7ad22aeb1f9677fd8c71390c6c8daf1e4031fec3ad7d2aa4b3f983adf83a"
   license "MIT"
 
   depends_on "node"
