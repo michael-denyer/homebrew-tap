@@ -1,0 +1,130 @@
+from contextlib import contextmanager
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("update", Path(__file__).parents[1] / "scripts/update-formula.py")
+update = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(update)
+
+
+@contextmanager
+def temporary_checkout():
+    previous = Path.cwd()
+    with tempfile.TemporaryDirectory() as directory:
+        os.chdir(directory)
+        try:
+            yield
+        finally:
+            os.chdir(previous)
+
+
+class StageTests(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    def test_retry_accepts_only_expected_formula_commit(self):
+        with temporary_checkout():
+            self.git("init", "-q")
+            self.git("config", "user.email", "test@example.invalid")
+            self.git("config", "user.name", "test")
+            formula = Path(update.FORMULA)
+            formula.parent.mkdir()
+            formula.write_text("old")
+            self.git("add", ".")
+            self.git("commit", "-qm", "base")
+            base = self.git("rev-parse", "HEAD")
+            formula.write_text("expected")
+            self.git("commit", "-qam", "stage")
+            head = self.git("rev-parse", "HEAD")
+            blob = self.git("hash-object", str(formula))
+            update.validate_head(base, head, blob)
+            with self.assertRaises(ValueError):
+                update.validate_head(base, head, self.git("rev-parse", base + ":" + str(formula)))
+            Path("unrelated").touch()
+            self.git("add", ".")
+            self.git("commit", "--amend", "--no-edit", "-q")
+            with self.assertRaises(ValueError):
+                update.validate_head(base, self.git("rev-parse", "HEAD"), blob)
+            self.git("switch", "-qc", "main-advanced", base)
+            formula.write_text("other update")
+            self.git("commit", "-qam", "main changed")
+            with self.assertRaises(subprocess.CalledProcessError):
+                update.validate_head(self.git("rev-parse", "HEAD"), head, blob)
+
+    def test_same_version_retag_and_downgrade_are_rejected_before_staging(self):
+        with temporary_checkout():
+            formula = Path(update.FORMULA)
+            formula.parent.mkdir()
+            formula.write_text('  version "1.2.3"\n  url "original"\n')
+            for tag in ("v1.2.3", "v1.2.2"):
+                with self.subTest(tag=tag), patch.object(update, "latest", return_value=(tag, "a"*40)):
+                    with self.assertRaises(ValueError):
+                        update.stage()
+
+
+class MergeTests(unittest.TestCase):
+    def setUp(self):
+        self.head = "a" * 40
+        self.sha = "b" * 40
+        self.tag = "v1.2.3"
+        self.branch = "bump-open-pstack-" + self.tag
+        self.author = "formula[bot]"
+        self.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks":
+            [{"context": name, "integration_id": update.ACTIONS} for name in sorted(update.REQUIRED)]}}]
+        self.checks = [{"name": name, "app": {"id": update.ACTIONS}, "status": "completed",
+                        "conclusion": "success", "head_sha": self.head} for name in sorted(update.REQUIRED)]
+        self.pr = {"number": 10, "html_url": "PR 10", "state": "open", "draft": False, "user": {"login": self.author},
+                   "head": {"repo": {"full_name": update.TAP}, "sha": self.head, "ref": self.branch},
+                   "base": {"repo": {"full_name": update.TAP}, "ref": "main"}}
+
+    def test_checks_fail_closed(self):
+        self.assertTrue(update.green(self.rules, self.checks))
+        self.assertFalse(update.green(self.rules, self.checks[:-1]))
+        with self.assertRaises(ValueError):
+            update.green([], self.checks)
+        self.rules[0]["parameters"]["required_status_checks"].append({"context":"New check","integration_id":111})
+        self.assertFalse(update.green(self.rules, self.checks))
+        self.checks.append(dict(self.checks[0], name="New check", app={"id":112}))
+        self.assertFalse(update.green(self.rules, self.checks))
+        self.checks[-1]["app"]["id"] = 111
+        for conclusion in ("neutral", "skipped", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion), self.assertRaises(ValueError):
+                update.green(self.rules, [*self.checks[:-1], dict(self.checks[-1], conclusion=conclusion)])
+
+    def test_moved_head_wrong_repo_base_author_and_closed_pr_are_rejected(self):
+        wrong = [dict(self.pr, head=dict(self.pr["head"], sha="0"*40)),
+                 dict(self.pr, head=dict(self.pr["head"], repo={"full_name":"fork/tap"})),
+                 dict(self.pr, base=dict(self.pr["base"], ref="other")),
+                 dict(self.pr, user={"login":"someone"}), dict(self.pr, state="closed"), dict(self.pr, draft=True)]
+        for pr in wrong:
+            with self.subTest(pr=pr), self.assertRaises(ValueError):
+                update.check_pr(pr, self.branch, self.head, self.author)
+
+    def test_publish_creates_or_resumes_and_merges_only_checked_sha(self):
+        for existing in (False, True):
+            writes = []
+            def github(path, *args, app=False):
+                if app:
+                    writes.append((path, args))
+                    return {"merged":True, "sha":"c"*40} if path.endswith("/merge") else self.pr
+                if "/pulls?" in path:
+                    return [self.pr] if existing else []
+                if path.endswith("/pulls/10"):
+                    return self.pr
+                if path.endswith("/rules/branches/main"):
+                    return self.rules
+                if "/commits/" + self.head + "/check-runs?" in path:
+                    return [{"check_runs":self.checks}]
+                self.fail(path)
+            env = {"EXPECTED_HEAD":self.head, "RELEASE_TAG":self.tag, "UPSTREAM_SHA":self.sha, "APP_SLUG":"formula"}
+            with patch.dict(os.environ,env), patch.object(update,"api",side_effect=github), \
+                    patch.object(update,"latest",return_value=(self.tag,self.sha)), patch.object(update,"check_upstream"):
+                update.publish()
+            self.assertEqual(len(writes), 1 if existing else 2)
+            self.assertTrue(writes[-1][0].endswith("/pulls/10/merge"))
+            self.assertIn("sha="+self.head, writes[-1][1])
