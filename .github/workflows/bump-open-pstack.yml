@@ -12,63 +12,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  bump:
+  stage:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # push the proposed formula to its update branch
-      pull-requests: read # skip a version that already has an open proposal
+      contents: write # create the version branch; main requires a PR
+    outputs:
+      head: ${{ steps.stage.outputs.head }}
+      tag: ${{ steps.stage.outputs.tag }}
+      upstream_sha: ${{ steps.stage.outputs.upstream_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Propose the tested upstream release
+          fetch-depth: 0 # verify the parent of a previously staged update
+      - name: Stage the tested upstream release
+        id: stage
         env:
           GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/update-formula.py stage
+
+  publish:
+    needs: stage
+    if: github.ref == 'refs/heads/main' && (needs.stage.outputs.head != '' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: formula-updater
+    permissions:
+      contents: read
+      pull-requests: read # recheck PR identity and state
+      checks: read # read required checks for the staged SHA
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mint a token for this tap
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Verify the installation token is scoped to this tap
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          set -euo pipefail
-          upstream=michael-denyer/pstack-claude
-          formula=Formula/open-pstack.rb
-          tag=$(gh release view --repo "$upstream" --json tagName --jq .tagName)
-          if ! printf '%s\n' "$tag" | grep --extended-regexp '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "unexpected release tag: $tag" >&2
-            exit 1
-          fi
-          commit=$(gh api "repos/$upstream/commits/$tag" --jq .sha)
-          [[ $commit =~ ^[0-9a-f]{40}$ ]]
-          url="https://github.com/$upstream/archive/$commit.tar.gz"
-          if grep -Fxq "  url \"$url\"" "$formula" && grep -Fxq "  version \"${tag#v}\"" "$formula"; then
-            echo "formula already at $tag"
-            exit 0
-          fi
-          status=$(gh api "repos/$upstream/compare/main...$commit" --jq .status)
-          [[ $status == behind || $status == identical ]]
-          ci=$(gh run list --repo "$upstream" --workflow ci.yml --branch main --event push \
-            --commit "$commit" --limit 1 --json conclusion --jq '.[0].conclusion')
-          [[ $ci == success ]]
-          branch="bump-open-pstack-$tag"
-          existing=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
-          if [[ -n $existing ]]; then
-            exit 0
-          fi
-          curl --fail --location --show-error --output "$RUNNER_TEMP/source.tar.gz" "$url"
-          tar -tzf "$RUNNER_TEMP/source.tar.gz" > "$RUNNER_TEMP/archive-paths"
-          grep -Fxq "pstack-claude-$commit/installer/bin/open-pstack.mjs" "$RUNNER_TEMP/archive-paths"
-          sha=$(sha256sum "$RUNNER_TEMP/source.tar.gz" | cut -d' ' -f1)
-          sed -i -E '/^  version "/d' "$formula"
-          sed -i -E "s|^  url \".*\"$|  url \"$url\"\\n  version \"${tag#v}\"|; s|^  sha256 \".*\"$|  sha256 \"$sha\"|" "$formula"
-          git diff
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$formula"
-          git commit --message "Pin open-pstack ${tag#v} to its tested commit"
-          if git ls-remote --exit-code --heads origin "refs/heads/$branch"; then
-            git fetch origin "refs/heads/$branch"
-            git diff --exit-code HEAD FETCH_HEAD
-          else
-            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
-          fi
-          printf 'Upstream %s passed CI at %s. [Open the formula PR](%s/%s/compare/main...%s?expand=1).\n' \
-            "$tag" "$commit" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$branch" >> "$GITHUB_STEP_SUMMARY"
+          gh api installation/repositories |
+            jq -e '.total_count == 1 and .repositories[0].full_name == "michael-denyer/homebrew-tap"'
+      - name: Open the formula PR and merge its checked commit
+        if: needs.stage.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          EXPECTED_HEAD: ${{ needs.stage.outputs.head }}
+          RELEASE_TAG: ${{ needs.stage.outputs.tag }}
+          UPSTREAM_SHA: ${{ needs.stage.outputs.upstream_sha }}
+        run: python3 scripts/update-formula.py publish
