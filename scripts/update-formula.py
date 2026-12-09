@@ -61,7 +61,8 @@ def archive_digest(url, sha, ver):
     with tempfile.TemporaryDirectory() as directory:
         archive = Path(directory, "source.tar.gz")
         run("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-            "--proto-redir", "=https", "--output", str(archive), url)
+            "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "120",
+            "--max-filesize", "52428800", "--output", str(archive), url)
         root = f"pstack-claude-{sha}/"
         with tarfile.open(archive, "r:gz") as tar:
             require(tar.getmember(root + "installer/bin/open-pstack.mjs").isfile(), "Missing installer")
@@ -147,7 +148,8 @@ def green(rules, checks):
 
 def publish():
     head, tag, sha = (os.environ[k] for k in ("EXPECTED_HEAD", "RELEASE_TAG", "UPSTREAM_SHA"))
-    require(re.fullmatch("[0-9a-f]{40}", head) and re.fullmatch("v" + VERSION, tag), "Invalid staged output")
+    require(re.fullmatch("[0-9a-f]{40}", head) and re.fullmatch("v" + VERSION, tag)
+            and re.fullmatch("[0-9a-f]{40}", sha), "Invalid staged output")
     branch = "bump-open-pstack-" + tag
     author = os.environ["APP_SLUG"] + "[bot]"
     prefix = f"repos/{TAP}"
