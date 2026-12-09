@@ -1,8 +1,11 @@
 from contextlib import contextmanager
+import hashlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -66,6 +69,42 @@ class StageTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         update.stage()
 
+    def test_archive_digest_enforces_curl_bounds_and_https(self):
+        sha = "a" * 40
+        ver = "1.2.3"
+        recorded = []
+
+        def fake_run(*args, app=False):
+            recorded.append(args)
+            out_path = Path(args[args.index("--output") + 1])
+            with tarfile.open(out_path, "w:gz") as tar:
+                for rel, payload in (
+                    (f"pstack-claude-{sha}/installer/bin/open-pstack.mjs", b"#!/usr/bin/env node\n"),
+                    (f"pstack-claude-{sha}/VERSION", f"{ver}\n".encode()),
+                ):
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
+            self._expected_digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
+            return ""
+
+        url = f"https://github.com/{update.UPSTREAM}/archive/{sha}.tar.gz"
+        with patch.object(update, "run", side_effect=fake_run):
+            digest = update.archive_digest(url, sha, ver)
+        self.assertEqual(digest, self._expected_digest)
+        self.assertEqual(len(recorded), 1)
+        cmd = recorded[0]
+        self.assertEqual(cmd[0], "curl")
+        for flag, value in (
+            ("--proto", "=https"),
+            ("--proto-redir", "=https"),
+            ("--connect-timeout", "15"),
+            ("--max-time", "120"),
+            ("--max-filesize", "52428800"),
+        ):
+            idx = cmd.index(flag)
+            self.assertEqual(cmd[idx + 1], value)
+
 
 class MergeTests(unittest.TestCase):
     def setUp(self):
@@ -128,3 +167,26 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(len(writes), 1 if existing else 2)
             self.assertTrue(writes[-1][0].endswith("/pulls/10/merge"))
             self.assertIn("sha="+self.head, writes[-1][1])
+
+    def test_publish_rejects_malformed_upstream_sha_before_api_calls(self):
+        bad_shas = [
+            "",
+            "a" * 39,
+            "a" * 41,
+            "A" * 40,
+            "g" * 40,
+            self.sha + "\n[injected](https://example.invalid)",
+            "../" + "a" * 37,
+        ]
+        for bad_sha in bad_shas:
+            env = {
+                "EXPECTED_HEAD": self.head,
+                "RELEASE_TAG": self.tag,
+                "UPSTREAM_SHA": bad_sha,
+                "APP_SLUG": "formula",
+            }
+            with self.subTest(bad_sha=bad_sha), patch.dict(os.environ, env), \
+                    patch.object(update, "api") as mock_api:
+                with self.assertRaises(ValueError):
+                    update.publish()
+                mock_api.assert_not_called()
