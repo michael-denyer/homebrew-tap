@@ -35,7 +35,7 @@ jobs:
 
   publish:
     needs: stage
-    if: github.ref == 'refs/heads/main' && needs.stage.outputs.head != ''
+    if: github.ref == 'refs/heads/main' && (needs.stage.outputs.head != '' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: formula-updater
@@ -63,6 +63,7 @@ jobs:
           gh api installation/repositories |
             jq -e '.total_count == 1 and .repositories[0].full_name == "michael-denyer/homebrew-tap"'
       - name: Open the formula PR and merge its checked commit
+        if: needs.stage.outputs.head != ''
         env:
           GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
