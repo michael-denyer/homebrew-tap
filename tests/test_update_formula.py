@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -190,3 +191,30 @@ class MergeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     update.publish()
                 mock_api.assert_not_called()
+
+
+class WorkflowParityTests(unittest.TestCase):
+    def test_gitleaks_pre_commit_and_ci_versions_match(self):
+        repo_root = Path(__file__).parents[1]
+        pre_commit = (repo_root / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        workflow = (repo_root / ".github/workflows/gitleaks.yml").read_text(encoding="utf-8")
+
+        hook_match = re.search(
+            r"repo:\s*https://github\.com/gitleaks/gitleaks\s+"
+            r"rev:\s*(?:[0-9a-f]{40}\s*#\s*(?:frozen:\s*)?)?v(\d+\.\d+\.\d+)\b",
+            pre_commit,
+        )
+        self.assertIsNotNone(hook_match, "Expected pinned gitleaks version in .pre-commit-config.yaml")
+
+        ci_match = re.search(
+            r"https://github\.com/gitleaks/gitleaks/releases/download/"
+            r"v(\d+\.\d+\.\d+)/gitleaks_(\d+\.\d+\.\d+)_linux_x64\.tar\.gz",
+            workflow,
+        )
+        self.assertIsNotNone(ci_match, "Expected pinned gitleaks release URL in .github/workflows/gitleaks.yml")
+        self.assertEqual(ci_match.group(1), ci_match.group(2), "Gitleaks tag and archive version mismatch in CI")
+        self.assertEqual(
+            hook_match.group(1),
+            ci_match.group(1),
+            "Gitleaks version in .pre-commit-config.yaml must match .github/workflows/gitleaks.yml",
+        )
