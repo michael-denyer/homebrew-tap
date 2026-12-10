@@ -16,6 +16,9 @@ FORMULA = "Formula/open-pstack.rb"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 REQUIRED = {"Homebrew formula", "Gitleaks", "Workflow static analysis"}
 ACTIONS = 15368
+UPSTREAM_CI_WAIT_SECONDS = 6 * 60
+UPSTREAM_CI_POLL_SECONDS = 15
+PENDING_CI_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
 
 
 def require(condition, message):
@@ -50,11 +53,34 @@ def latest():
     return tag, sha
 
 
-def check_upstream(sha):
+def check_upstream(sha, wait_seconds=0):
     relation = api(f"repos/{UPSTREAM}/compare/main...{sha}")["status"]
     require(relation in ("behind", "identical"), "Release commit is outside upstream main")
-    runs = api(f"repos/{UPSTREAM}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1")["workflow_runs"]
-    require(runs and runs[0]["head_sha"] == sha and runs[0]["conclusion"] == "success", "Upstream CI has not passed")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        runs = api(f"repos/{UPSTREAM}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1")["workflow_runs"]
+        require(runs and runs[0]["head_sha"] == sha, f"Upstream CI run not found for {sha}")
+        run_info = runs[0]
+        status = run_info.get("status")
+        conclusion = run_info.get("conclusion")
+        run_id = run_info.get("id")
+        if status == "completed":
+            require(
+                conclusion == "success",
+                f"Upstream CI has not passed for {sha} (run {run_id}: {conclusion})",
+            )
+            return
+        require(
+            status in PENDING_CI_STATUSES,
+            f"Upstream CI has unexpected status for {sha} (run {run_id}: {status})",
+        )
+        if wait_seconds <= 0:
+            raise ValueError(f"Upstream CI has not passed for {sha} (run {run_id}: status={status})")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Upstream CI still {status} for {sha} (run {run_id}); the next run can retry")
+        print(f"Waiting for upstream CI run {run_id} on {sha} ({status})", flush=True)
+        time.sleep(min(UPSTREAM_CI_POLL_SECONDS, remaining))
 
 
 def archive_digest(url, sha, ver):
@@ -98,7 +124,7 @@ def stage():
         print(f"Formula already at {tag}")
         return
     require(version(ver) > version(current[0]), "Refusing a downgrade")
-    check_upstream(sha)
+    check_upstream(sha, wait_seconds=UPSTREAM_CI_WAIT_SECONDS)
     digest = archive_digest(url, sha, ver)
     updated = original
     for field, value in (("url", url), ("version", ver), ("sha256", digest)):
