@@ -106,6 +106,62 @@ class StageTests(unittest.TestCase):
             idx = cmd.index(flag)
             self.assertEqual(cmd[idx + 1], value)
 
+    def test_check_upstream_waits_for_in_progress_ci_when_allowed(self):
+        sha = "a" * 40
+        responses = [
+            {"status": "identical"},
+            {"workflow_runs": [{"id": 101, "head_sha": sha, "status": "queued", "conclusion": None}]},
+            {"workflow_runs": [{"id": 101, "head_sha": sha, "status": "in_progress", "conclusion": None}]},
+            {"workflow_runs": [{"id": 101, "head_sha": sha, "status": "completed", "conclusion": "success"}]},
+        ]
+        clock = [100.0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        with patch.object(update, "api", side_effect=responses), \
+                patch.object(update.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(update.time, "sleep", side_effect=fake_sleep) as mock_sleep:
+            update.check_upstream(sha, wait_seconds=60)
+        self.assertEqual(mock_sleep.call_count, 2)
+
+    def test_check_upstream_fails_closed_without_waiting_on_terminal_or_disallowed_states(self):
+        sha = "a" * 40
+        cases = [
+            ("missing run", [], 60, ValueError),
+            ("wrong sha", [{"id": 1, "head_sha": "b" * 40, "status": "completed", "conclusion": "success"}], 60, ValueError),
+            ("cancelled", [{"id": 2, "head_sha": sha, "status": "completed", "conclusion": "cancelled"}], 60, ValueError),
+            ("failure", [{"id": 3, "head_sha": sha, "status": "completed", "conclusion": "failure"}], 60, ValueError),
+            ("unknown status", [{"id": 4, "head_sha": sha, "status": None, "conclusion": None}], 60, ValueError),
+            ("in_progress without wait", [{"id": 5, "head_sha": sha, "status": "in_progress", "conclusion": None}], 0, ValueError),
+        ]
+        for label, runs, wait_seconds, exc_type in cases:
+            with self.subTest(label=label), \
+                    patch.object(update, "api", side_effect=[{"status": "identical"}, {"workflow_runs": runs}]), \
+                    patch.object(update.time, "sleep") as mock_sleep:
+                with self.assertRaises(exc_type):
+                    update.check_upstream(sha, wait_seconds=wait_seconds)
+                mock_sleep.assert_not_called()
+
+    def test_check_upstream_times_out_if_ci_stays_in_progress(self):
+        sha = "a" * 40
+        clock = [0.0]
+
+        def fake_api(path, *args, app=False):
+            if "/compare/" in path:
+                return {"status": "identical"}
+            return {"workflow_runs": [{"id": 99, "head_sha": sha, "status": "in_progress", "conclusion": None}]}
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        with patch.object(update, "api", side_effect=fake_api), \
+                patch.object(update.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(update.time, "sleep", side_effect=fake_sleep) as mock_sleep:
+            with self.assertRaises(TimeoutError):
+                update.check_upstream(sha, wait_seconds=20)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [15, 5])
+
 
 class MergeTests(unittest.TestCase):
     def setUp(self):
