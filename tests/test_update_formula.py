@@ -172,8 +172,9 @@ class MergeTests(unittest.TestCase):
         self.author = "formula[bot]"
         self.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks":
             [{"context": name, "integration_id": update.ACTIONS} for name in sorted(update.REQUIRED)]}}]
-        self.checks = [{"name": name, "app": {"id": update.ACTIONS}, "status": "completed",
-                        "conclusion": "success", "head_sha": self.head} for name in sorted(update.REQUIRED)]
+        self.checks = [{"id": 100 + i, "name": name, "app": {"id": update.ACTIONS}, "status": "completed",
+                        "conclusion": "success", "head_sha": self.head}
+                       for i, name in enumerate(sorted(update.REQUIRED))]
         self.pr = {"number": 10, "html_url": "PR 10", "state": "open", "draft": False, "user": {"login": self.author},
                    "head": {"repo": {"full_name": update.TAP}, "sha": self.head, "ref": self.branch},
                    "base": {"repo": {"full_name": update.TAP}, "ref": "main"}}
@@ -191,6 +192,19 @@ class MergeTests(unittest.TestCase):
         for conclusion in ("neutral", "skipped", "failure", "cancelled"):
             with self.subTest(conclusion=conclusion), self.assertRaises(ValueError):
                 update.green(self.rules, [*self.checks[:-1], dict(self.checks[-1], conclusion=conclusion)])
+
+    def test_only_the_newest_run_of_each_required_check_counts(self):
+        # A closed and reopened PR keeps the earlier check suite's runs on the same head.
+        formula = next(c for c in self.checks if c["name"] == "Homebrew formula")
+        older = dict(formula, id=1, conclusion="cancelled")
+        self.assertTrue(update.green(self.rules, [older, *self.checks]))
+        with self.assertRaises(ValueError):
+            update.green(self.rules, [*self.checks, dict(formula, id=999, conclusion="failure")])
+        self.assertFalse(update.green(self.rules, [*self.checks, dict(formula, id=999, status="in_progress")]))
+        impostor = dict(formula, id=999, app={"id": 111})
+        with self.assertRaises(ValueError):
+            update.green(self.rules, [*[c for c in self.checks if c is not formula],
+                                      dict(formula, conclusion="cancelled"), impostor])
 
     def test_moved_head_wrong_repo_base_author_and_closed_pr_are_rejected(self):
         wrong = [dict(self.pr, head=dict(self.pr["head"], sha="0"*40)),
