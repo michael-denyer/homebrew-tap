@@ -15,7 +15,7 @@ concurrency:
 jobs:
   formula:
     name: Homebrew formula
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -25,6 +25,31 @@ jobs:
           persist-credentials: false
       - name: Test updater safeguards
         run: python3 -B -m unittest discover -s tests
+      # The ubuntu image ships Homebrew here but leaves it off PATH.
+      - name: Put the preinstalled Homebrew on PATH
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - name: Audit, install and test the checked-out formula
+        run: |
+          tap="$(brew --repository)/Library/Taps/michael-denyer/homebrew-tap"
+          mkdir -p "$(dirname "$tap")"
+          ln -s "$GITHUB_WORKSPACE" "$tap"
+          brew trust --formula michael-denyer/tap/open-pstack
+          brew audit --strict michael-denyer/tap/open-pstack
+          brew install --build-from-source michael-denyer/tap/open-pstack
+          brew test michael-denyer/tap/open-pstack
+
+  # Kept out of the ruleset, and out of every required job's needs, so a slow
+  # or cancelled macOS run cannot block formula updates.
+  formula-macos:
+    name: Homebrew formula (macOS advisory)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Audit, install and test the checked-out formula
         run: |
           tap="$(brew --repository)/Library/Taps/michael-denyer/homebrew-tap"
