@@ -166,9 +166,13 @@ def green(rules, checks):
     require({(name, ACTIONS) for name in REQUIRED} <= required, "Tap safety rules missing or wrong source")
     for name, source in required:
         matching = [c for c in checks if c["name"] == name and source in (None, -1, c["app"]["id"])]
-        if not matching or any(c["status"] != "completed" for c in matching):
+        if not matching:
             return False
-        require(all(c["conclusion"] == "success" for c in matching), f"Required check did not pass: {name}")
+        # filter=latest keeps one run per check suite, and a reopened PR adds a suite on the same head.
+        newest = max(matching, key=lambda c: c["id"])
+        if newest["status"] != "completed":
+            return False
+        require(newest["conclusion"] == "success", f"Required check did not pass: {name}")
     return True
 
 
