@@ -12,7 +12,7 @@ class OpenPstack < Formula
     libexec.install "installer"
     (libexec/"plugins").install "plugins/pstack"
     (bin/"open-pstack").write_env_script libexec/"installer/bin/open-pstack.mjs",
-                                         PATH: "#{Formula["node"].opt_bin}:$PATH"
+                                         PATH: "#{formula_opt_bin("node")}:$PATH"
   end
 
   test do

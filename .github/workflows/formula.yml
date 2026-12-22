@@ -28,6 +28,9 @@ jobs:
       # The ubuntu image ships Homebrew here but leaves it off PATH.
       - name: Put the preinstalled Homebrew on PATH
         run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      # brew audit drops style errors when the tap is a symlink, as it is below.
+      - name: Check the formula's style
+        run: brew style Formula/open-pstack.rb
       - name: Audit, install and test the checked-out formula
         run: |
           tap="$(brew --repository)/Library/Taps/michael-denyer/homebrew-tap"
