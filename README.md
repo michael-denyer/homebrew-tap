@@ -9,6 +9,13 @@ open-pstack
 
 `open-pstack` installs [pstack](https://github.com/michael-denyer/pstack-claude) into the agent harnesses it finds on your `PATH`.
 
+```shell
+brew install michael-denyer/tap/gorilla-alloy
+gorilla-alloy --version
+```
+
+`gorilla-alloy` is a bare-metal Metal 4 inference engine for [Qwen4-35B-A3B on Apple Silicon](https://github.com/michael-denyer/gorilla-alloy).
+
 ## Formula updates
 
 Every six hours the updater checks the latest stable upstream release. It verifies the tag's commit is on upstream main, checks CI for that commit, and pins the formula to the commit archive and its SHA-256. A private GitHub App opens the formula PR. The updater checks the PR's author, repository, branch and commit, waits for the required checks, and asks GitHub to squash-merge that exact commit. A later run can resume an open PR after a timeout. A failed check or a changed PR head stops the merge.
